@@ -9,30 +9,40 @@
   var R = (root.DL && root.DL.rules) ||
     (typeof require !== 'undefined' ? require('./rules.js') : {});
 
-  function afloatPower(state, who, tide) {
+  function fleetAttackValue(state, who, tide) {
     var sum = 0;
-    state.players[who].lanes.forEach(function (s) {
-      if (s && s.draft <= tide) sum += s.power;
-    });
+    for (var lane = 0; lane < 3; lane++) {
+      var ship = state.players[who].lanes[lane];
+      if (ship && R.isAfloat(state, who, lane, tide)) {
+        sum += R.effectivePower(state, who, lane, tide);
+        if (ship.cardId === 'leviathan-hulk' && state.players[1 - who].lanes[lane]) sum += 2;
+      }
+    }
     return sum;
   }
+  function afloatPower(state, who, tide) { return fleetAttackValue(state, who, tide); }
 
-  // Value of shifting this round's tide by delta: my attack changes now,
-  // and if the foe still moves this round, their attack changes too.
+  // A tide spell lasts through the foe reply: value my attack now, the
+  // foe attack next turn at the shifted tide, REFLOAT triggers, and ships
+  // in hand that the shift lets me deploy afloat.
   function tideShiftValue(state, who, delta) {
     var now = R.tideNow(state);
     var shifted = Math.max(1, Math.min(5, now + delta));
     if (shifted === now) return -99;
-    var value = afloatPower(state, who, shifted) - afloatPower(state, who, now);
-    var foeMovesThisRound = who === 0; // player 1's spell expires before foe's next turn
-    if (foeMovesThisRound) {
-      value -= (afloatPower(state, 1 - who, shifted) - afloatPower(state, 1 - who, now)) * 0.9;
-    }
-    // Deploying a heavy ship from hand this turn also counts.
-    state.players[who].hand.forEach(function (id) {
+    var foeNextBase = R.tideAtNextTurn(state);
+    var foeNextShifted = Math.max(1, Math.min(5, foeNextBase + delta));
+    var value = fleetAttackValue(state, who, shifted) - fleetAttackValue(state, who, now);
+    value -= (fleetAttackValue(state, 1 - who, foeNextShifted) -
+              fleetAttackValue(state, 1 - who, foeNextBase)) * 0.92;
+    state.players[who].lanes.forEach(function (ship, lane) {
+      if (ship && ship.cardId === 'anchor-galleon' &&
+          !R.isAfloat(state, who, lane, now) && R.isAfloat(state, who, lane, shifted)) value += 2.0;
+    });
+    var p = state.players[who];
+    p.hand.forEach(function (id) {
       var c = CARD_BY_ID[id];
-      if (c.kind === 'ship' && c.draft > now && c.draft <= shifted &&
-          state.players[who].lanes.some(function (s) { return !s; })) value += c.power * 0.5;
+      if (c.kind === 'ship' && c.cost + 1 <= p.coins && c.draft > now && c.draft <= shifted &&
+          p.lanes.some(function (x) { return !x; })) value += c.power * 0.5 + 0.6;
     });
     return value;
   }
@@ -40,20 +50,42 @@
   function shipDeployScore(state, who, card, lane) {
     var tide = R.tideNow(state);
     var forecast = R.tideForecast(state);
+    var p = state.players[who];
     var foe = state.players[1 - who].lanes[lane];
+    // Effective draft with a PILOT neighbour (existing or this card as pilot).
+    var effDraft = card.draft;
+    [lane - 1, lane + 1].forEach(function (l) {
+      var n = p.lanes[l];
+      if (n && n.cardId === 'lantern-cutter') effDraft -= 1;
+    });
+    effDraft = Math.max(1, effDraft);
+    var afloat = effDraft <= tide;
+    var power = card.power;
+    if (card.id === 'reef-runner' && tide <= 2) power += 1;
+    if (card.id === 'salt-sloop' && foe && !R.isAfloat(state, 1 - who, lane, tide)) power += 2;
     var score = card.hull * 0.55 - card.cost * 0.35;
-    if (card.draft <= tide) score += card.power * 1.15;      // attacks tonight
+    if (afloat) score += power * 1.15;
     else {
-      // Grounded on arrival: only worth it if the forecast floats it soon
-      // and it can survive sitting there.
-      var soon = forecast.slice(0, 2).some(function (t) { return card.draft <= t; });
-      score += soon ? card.power * 0.45 : card.power * 0.05 - 1.2;
+      var soon = forecast.slice(0, 2).some(function (t) { return effDraft <= t; });
+      score += soon ? power * 0.45 : power * 0.05 - 1.2;
+      if (card.id === 'anchor-galleon' && forecast.slice(0, 2).some(function (t) { return effDraft <= t; })) score += 1.1;
+    }
+    if (card.id === 'reed-skiff' && tide <= 2) score += 1.1;
+    if (card.id === 'brine-brigantine' && afloat && p.harbor <= p.maxHarbor - 2) score += 1.3;
+    if (card.id === 'lantern-cutter') {
+      [lane - 1, lane + 1].forEach(function (l) {
+        var n = p.lanes[l];
+        if (n && !R.isAfloat(state, who, l, tide) &&
+            Math.max(1, R.effectiveDraft(state, who, l) - 1) <= tide) score += 0.85 * n.power;
+        else if (n && n.draft > tide) score += 0.4;
+      });
     }
     if (foe) {
-      if (card.draft <= tide && card.power >= foe.hull) score += 1.6; // sinks the blocker
-      else if (foe.draft <= tide && foe.power >= card.hull) score -= 1.1; // dies before value
-      else score += 0.5; // blocks harbour damage
-    } else if (card.draft <= tide) score += 0.7; // straight at the Harbor
+      if (afloat && power >= foe.hull) score += 1.6 + (card.id === 'leviathan-hulk' ? 1.8 : 0);
+      else if (R.isAfloat(state, 1 - who, lane, tide) && R.effectivePower(state, 1 - who, lane, tide) >= card.hull) score -= 1.1;
+      else score += 0.5;
+    } else if (afloat) score += 0.7;
+    if (p.lanes[lane]) score -= 0.8; // REFIT replaces a grounded hull
     return score;
   }
 
@@ -68,7 +100,7 @@
       return value;
     }
     if (card.spell === 'repair') {
-      var best = p.harbor <= 8 ? 1.8 : 0.2;
+      var best = p.harbor <= 8 ? 1.8 : (p.harbor < p.maxHarbor ? 0.2 : -1);
       p.lanes.forEach(function (s) {
         if (s && s.hull < s.maxHull) best = Math.max(best, Math.min(3, s.maxHull - s.hull) * 0.55 + s.power * 0.15);
       });
@@ -87,7 +119,8 @@
       if (card.cost > p.coins) return;
       if (card.kind === 'ship') {
         for (var lane = 0; lane < 3; lane++) {
-          if (p.lanes[lane]) continue;
+          var allFull = p.lanes.every(function (x) { return !!x; });
+          if (p.lanes[lane] && !(allFull && !R.isAfloat(state, who, lane))) continue;
           var score = shipDeployScore(state, who, card, lane) + rng() * 0.15;
           if (score > bestScore) { bestScore = score; best = { handIndex: handIndex, lane: lane }; }
         }

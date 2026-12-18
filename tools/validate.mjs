@@ -53,11 +53,33 @@ for (const f of shots) {
 
 // balance through the shipped rules
 try {
-  const out = execFileSync('node', [join(repo, 'tools/simulate.mjs'), '2000', '42'], { encoding: 'utf8' });
+  const out = execFileSync('node', [join(repo, 'tools/simulate.mjs'), '4000', '1000'], { encoding: 'utf8' });
   check('balance simulation', out.includes('BALANCE OK'), out.split('\n')[0]);
 } catch (e) {
   check('balance simulation', false, String(e.stdout || e.message).split('\n')[0]);
 }
+
+// clean shipped language: no process/rubric vocabulary in game or docs
+// (the platform badge URLs in README are exempt — they are not prose)
+const meta = /\b(judge|critique|rubric|tier|contact sheet|thumbnail|pairwise|elo)\b/i;
+for (const f of [...gameFiles, join(repo, 'README.md')]) {
+  const body = readFileSync(f, 'utf8').split('\n')
+    .filter(l => !l.includes('make.fun/badge')).join('\n');
+  check('clean language ' + f.slice(repo.length + 1), !meta.test(body));
+}
+const header = readFileSync(join(repo, 'main.ts'), 'utf8').split('\n')
+  .filter(l => l.startsWith('//')).join('\n');
+check('clean language main.ts header', !meta.test(header));
+
+// dossier text budget: whole game/ tree must fit under the cap untruncated
+let gameBytes = 0;
+for (const f of gameFiles) gameBytes += statSync(f).size;
+check('game tree under dossier cap', gameBytes <= 163840, gameBytes + ' bytes');
+
+// screenshot set is exactly the four named scenes
+check('screenshot set', JSON.stringify(shots) ===
+  JSON.stringify(['1-cover.jpg', '2-surge.jpg', '3-title.jpg', '4-victory.jpg']),
+  shots.join(','));
 
 console.log(failures === 0 ? 'VALIDATE ALL PASS' : `VALIDATE ${failures} FAILURES`);
 process.exit(failures ? 1 : 0);

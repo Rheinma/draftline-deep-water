@@ -24,9 +24,9 @@ const repo = join(here, '..');
 const seed = process.argv[2] || '7';
 const shots = [
   ['1-cover.jpg', 'cover'],
-  ['2-title.jpg', 'title'],
-  ['3-win.jpg', 'win'],
-  ['4-lose.jpg', 'lose'],
+  ['2-surge.jpg', 'surge'],
+  ['3-title.jpg', 'title'],
+  ['4-victory.jpg', 'win'],
 ];
 
 const browser = await chromium.launch();

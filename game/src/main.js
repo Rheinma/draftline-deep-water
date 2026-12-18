@@ -14,7 +14,7 @@
   var state = null;
   var ui = {
     screen: 'title', selected: null, hover: null, busy: false,
-    message: '', targetLanes: null, repairLanes: null,
+    message: '', targetLanes: null, repairLanes: null, voyage: 'standard', hideHand: false,
     buttons: {}, handRects: [], anim: {}, floaters: [], muted: false
   };
   var timers = [];
@@ -22,13 +22,31 @@
   function later(ms, fn) { timers.push(setTimeout(fn, ms)); }
   function clearTimers() { timers.forEach(clearTimeout); timers = []; }
 
+  function turnBannerMessage(st, view) {
+    var tide = R.tideNow(st), fc = R.tideForecast(st);
+    var mod = (st.tideMods || []).reduce(function (a, m) {
+      return st.turn <= m.untilTurn ? a + m.delta : a; }, 0);
+    for (var lane = 0; lane < 3; lane++) {
+      var ship = st.players[view].lanes[lane];
+      if (ship && ship.draft >= 4 && !R.isAfloat(st, view, lane, tide) &&
+          fc.some(function (f) { return R.effectiveDraft(st, view, lane) <= f; })) {
+        return 'Tide ' + tide + ' — ' + ship.name + ' sits GROUNDED. Forecast ' +
+          fc.join(' → ') + ': plan the refloat.';
+      }
+    }
+    if (mod > 0) return 'SURGE +' + mod + ' — tide ' + tide + ' lifts both fleets.';
+    if (mod < 0) return 'EBB ' + mod + ' — tide ' + tide + ' grounds heavy ships.';
+    return 'Round ' + R.roundOf(st) + ' — tide ' + tide + ', forecast ' + fc.join(' → ') +
+      '. Ships with draft ≤ ' + tide + ' attack tonight.';
+  }
+  root.DL.turnBannerMessage = turnBannerMessage;
+
   function newMatch(seed) {
     clearTimers();
-    state = R.newGame(seed);
+    state = R.newGame(seed, ui.voyage);
     ui.screen = 'play';
     ui.selected = null; ui.busy = false; ui.anim = {}; ui.floaters = [];
-    ui.message = 'Your move — tide ' + R.tideNow(state) + ', forecast ' +
-      R.tideForecast(state).join(' → ') + '. Ships with draft ≤ ' + R.tideNow(state) + ' attack tonight.';
+    ui.message = turnBannerMessage(state, viewAs);
     SFX.coin();
   }
 
@@ -38,7 +56,11 @@
     var card = CARD_BY_ID[state.players[viewAs].hand[ui.selected]];
     if (!card) return;
     if (card.kind === 'ship') {
-      ui.targetLanes = [0, 1, 2].filter(function (l) { return !state.players[viewAs].lanes[l]; });
+      var me = state.players[viewAs];
+      var allFull = me.lanes.every(function (x) { return !!x; });
+      ui.targetLanes = [0, 1, 2].filter(function (l) {
+        return !me.lanes[l] || (allFull && !R.isAfloat(state, viewAs, l));
+      });
     } else if (card.spell === 'repair') {
       ui.repairLanes = [0, 1, 2].filter(function (l) { return !!state.players[viewAs].lanes[l]; });
     }
@@ -80,7 +102,8 @@
             floater(ev.who === viewAs ? 110 : 110, ev.who === viewAs ? 150 : 486,
               '-' + ev.amount + ' ♥', '#ff8a80', 44);
           } else {
-            ui.anim[(1 - ev.who) + ':' + ev.lane] = { kind: ev.sunk ? 'sink' : 'shake', k: 0, born: performance.now() };
+            ui.anim[(1 - ev.who) + ':' + ev.lane] = { kind: ev.sunk ? 'sink' : 'shake',
+              ship: ev.sunkShip || null, k: 0, born: performance.now() };
             floater(c.x, c.y, '-' + ev.amount, '#ff8a80', 42);
             if (ev.sunk) { SFX.sink(); floater(c.x, c.y - 52, 'SUNK!', '#ffd54f', 34); }
           }
@@ -94,12 +117,21 @@
           if (ev.type === 'stormHit') {
             c = dockCenter(ev.who, ev.lane);
             floater(c.x, c.y, '-' + ev.amount + ' ⛈', '#ffe9a8', 38);
-            if (ev.sunk) SFX.sink();
+            if (ev.sunk) { SFX.sink();
+              ui.anim[ev.who + ':' + ev.lane] = { kind: 'sink', ship: ev.sunkShip || null, k: 0, born: performance.now() };
+              floater(c.x, c.y - 52, 'SUNK!', '#ffd54f', 34); }
           }
         } else if (ev.type === 'repairShip' || ev.type === 'repairHarbor') {
           SFX.coin();
-          c = ev.type === 'repairShip' ? dockCenter(ev.who, ev.lane) : { x: 110, y: 486 };
+          c = ev.type === 'repairShip' ? dockCenter(ev.who, ev.lane) : { x: 110, y: ev.who === viewAs ? 486 : 150 };
           floater(c.x, c.y, '+3', '#7fe3b0', 38);
+        } else if (ev.type === 'wake') {
+          floater(110, ev.who === viewAs ? 150 : 486, 'WAKE -2 ♥', '#ffd54f', 34);
+        } else if (ev.type === 'refloat' || ev.type === 'scout' || ev.type === 'bulwark' || ev.type === 'refit') {
+          c = dockCenter(ev.who, ev.lane);
+          floater(c.x, c.y - 46, ev.type.toUpperCase() + (ev.type === 'bulwark' ? ' +2 ♥' : ''),
+            '#ffd54f', 28);
+          SFX.coin();
         } else if (ev.type === 'fatigue') {
           floater(110, ev.who === viewAs ? 486 : 150, 'No cards! -' + ev.amount + ' ♥', '#ff8a80', 30);
         }
@@ -157,9 +189,7 @@
         animateEvents(events, function () {
           ui.busy = false;
           if (afterAction()) return;
-          var tide = R.tideNow(state);
-          ui.message = 'Round ' + R.roundOf(state) + ' — tide ' + tide + ', forecast ' +
-            R.tideForecast(state).join(' → ') + '. Your move.';
+          ui.message = turnBannerMessage(state, viewAs);
           SFX.coin();
         });
         return;
@@ -200,6 +230,9 @@
     var p = toGame(ev);
     if (ui.screen === 'help') { ui.screen = ui.helpReturn || 'title'; return; }
     if (ui.screen === 'title') {
+      (ui.buttons.voyages || []).forEach(function (b) {
+        if (inRect(p, b)) { ui.voyage = b.id; SFX.select(); }
+      });
       if (inRect(p, ui.buttons.play)) newMatch();
       return;
     }
@@ -216,7 +249,7 @@
       if (p.x >= dx && p.x <= dx + REN.LANE_W && p.y >= REN.PLAYER_Y && p.y <= REN.PLAYER_Y + REN.PLAQUE_H) {
         if (ui.selected != null) {
           var card = CARD_BY_ID[me.hand[ui.selected]];
-          if (card.kind === 'ship' && !me.lanes[lane]) { humanPlay({ handIndex: ui.selected, lane: lane }); return; }
+          if (card.kind === 'ship' && ui.targetLanes && ui.targetLanes.indexOf(lane) >= 0) { humanPlay({ handIndex: ui.selected, lane: lane }); return; }
           if (card.spell === 'repair' && me.lanes[lane]) { humanPlay({ handIndex: ui.selected, target: { lane: lane } }); return; }
         }
         return;
@@ -255,7 +288,12 @@
       else { ui.helpReturn = ui.screen; ui.screen = 'help'; }
       return;
     }
-    if (ui.screen === 'title' && (key === 'enter' || key === ' ')) { newMatch(); return; }
+    if (ui.screen === 'title') {
+      if (key === '1' || key === '2' || key === '3') {
+        ui.voyage = R.VOYAGES[Number(key) - 1].id; SFX.select(); return;
+      }
+      if (key === 'enter' || key === ' ') { newMatch(); return; }
+    }
     if (ui.screen === 'end' && (key === 'enter' || key === 'r' || key === ' ')) { newMatch(); return; }
     if (ui.screen !== 'play' || ui.busy) return;
     var me = state.players[viewAs];
@@ -278,7 +316,7 @@
     if (key in laneKeys && ui.selected != null) {
       var lane = laneKeys[key];
       var sel = CARD_BY_ID[me.hand[ui.selected]];
-      if (sel.kind === 'ship' && !me.lanes[lane]) humanPlay({ handIndex: ui.selected, lane: lane });
+      if (sel.kind === 'ship' && ui.targetLanes && ui.targetLanes.indexOf(lane) >= 0) humanPlay({ handIndex: ui.selected, lane: lane });
       else if (sel.spell === 'repair' && me.lanes[lane]) humanPlay({ handIndex: ui.selected, target: { lane: lane } });
       else SFX.error();
     }
@@ -305,12 +343,14 @@
   }
 
   // Screenshot / debug hook (debug.js): install a frozen real game state.
-  root.DL.installShotState = function (shotState, shotViewAs, screen, message) {
+  root.DL.installShotState = function (shotState, shotViewAs, screen, message, opts) {
     clearTimers();
     state = shotState;
     viewAs = shotViewAs;
     ui.screen = screen;
-    ui.busy = false; ui.selected = null; ui.anim = {}; ui.floaters = [];
+    ui.busy = false; ui.anim = {}; ui.floaters = [];
+    ui.selected = opts && opts.selected != null ? opts.selected : null;
+    ui.voyage = shotState.voyage || ui.voyage;
     ui.message = message || '';
     refreshTargets();
   };
