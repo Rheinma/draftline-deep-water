@@ -17,7 +17,7 @@
     { id: 'brine-brigantine',name: 'Brine Brigantine',kind: 'ship', cost: 3, power: 3, hull: 3, draft: 3,
       trait: 'BULWARK', text: 'BULWARK · Deploy afloat: +2 Harbor.', sails: 3, hullColor: '#4a3f6b', sailColor: '#ddd6f5', scale: 0.95 },
     { id: 'anchor-galleon',  name: 'Anchor Galleon',  kind: 'ship', cost: 4, power: 4, hull: 5, draft: 4,
-      trait: 'REFLOAT', text: 'REFLOAT · Rising water floats it: +2⚔.', sails: 3, hullColor: '#6e3b2a', sailColor: '#f7e0c8', scale: 1.05 },
+      trait: 'REFLOAT', text: 'REFLOAT · Rising water lifts it from grounded: +2⚔.', sails: 3, hullColor: '#6e3b2a', sailColor: '#f7e0c8', scale: 1.05 },
     { id: 'leviathan-hulk',  name: 'Leviathan Hulk',  kind: 'ship', cost: 5, power: 6, hull: 6, draft: 5,
       trait: 'WAKE', text: 'WAKE · Ship hits also deal 2 to Harbor.', sails: 4, hullColor: '#26343f', sailColor: '#cfe3ef', scale: 1.18 },
     { id: 'tide-up',         name: 'Tide Up',         kind: 'spell', cost: 1, spell: 'tideUp',

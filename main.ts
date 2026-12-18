@@ -6,24 +6,35 @@
 //
 // CONCEPT
 //   12 unique cards x2 = a 24-card deck, 3 docks, Harbor 20, coins ramp 2->6.
-//   Three voyages (Harbourmaster / Shoal Raiders / Grand Armada) vary the
-//   tide cycle, enemy Harbor and enemy deck. Grounded ships (draft > tide)
-//   deal nothing but can be hit; refit replaces your own grounded hull.
+//   Three voyages vary the tide cycle, enemy Harbor and enemy deck (every
+//   deck totals 24 cards): Harbourmaster mirrors your deck against Harbor
+//   23; Shoal Raiders fields extra shallow hulls and Tide Down against
+//   Harbor 24; Grand Armada fields extra Pilots, Brigantines, Galleons and
+//   Tide Up against Harbor 19. Grounded ships (draft > tide) deal nothing
+//   but can be hit; refit replaces your own grounded hull.
 // MECHANICS
 //   game/src/rules.js is a pure engine (no DOM): seven ship traits (SCOUT,
 //   PILOT, RAM, SHOAL, BULWARK, REFLOAT, WAKE), tide spells that bend two
-//   turns for both fleets, Storm vs draft 4+, Repair, fatigue. The AI in
+//   turns for both fleets, Storm vs draft 4+, Repair, fatigue. REFLOAT pays
+//   +2 only when rising water lifts a grounded Galleon — a PILOT neighbour
+//   alone does not trigger it, and grounding again loses the bonus. Repair
+//   on a full Harbor or hull is refused and keeps the card. The AI in
 //   game/src/ai.js scores plays against the forecast and the foe reply.
 // CONTENT
-//   Title with voyage selector and draft cross-section, help, full match vs
-//   the harbourmaster AI, bottom-ledger end screen; procedural ship art,
-//   synthesised WebAudio, keyboard + mouse, offline classic scripts.
+//   Title with voyage selector (tide mini-graph and enemy Harbor on every
+//   voyage card) over a seabed cross-section, help, full match vs the
+//   harbourmaster AI, bottom-ledger end screen. Procedural ship art lives
+//   in game/src/ships.js; synthesised WebAudio, keyboard + mouse (Repair
+//   selected: R / Enter for Harbor, A/S/D for a ship), offline classic
+//   scripts, plays from file://.
 // VERIFICATION AND KNOWN LIMITS
 //   tools/simulate.mjs plays AI-vs-AI through the same rules, 4,000 games
-//   per voyage: first player 51.1% / 55.6% / 45.6%, avg 10.9 / 12.2 / 8.4
+//   per voyage: first player 51.1% / 55.4% / 45.5%, avg 11.0 / 12.2 / 8.4
 //   rounds, no draws, every card played by both sides. Screenshots are real
-//   states reached by AI-vs-AI play via game/src/debug.js (?shot=cover|
-//   surge|title|win), captured by tools/screenshot.mjs. No deck building.
+//   states reached by AI-vs-AI play via game/src/debug.js (cover = Shoal
+//   Raiders at low tide, surge = Grand Armada under +2 SURGE, title,
+//   Harbourmaster victory), captured by tools/screenshot.mjs and checked
+//   against window.__DL_SHOT_META. No deck building.
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';

@@ -1,10 +1,13 @@
 // DRAFTLINE screenshot scenes (?shot=cover|surge|title|win&seed=N).
 // Every scene is a real game state reached by playing the actual rules with
-// the actual AI on both sides — nothing is hand-placed, the camera is never
-// flipped, and the banner line comes from the same turnBannerMessage the
-// live game shows. Cover = low-tide dilemma with a card selected; surge =
-// high-tide spell climax; title = voyage selector over the draft diagram;
-// win = a real Player 0 victory (winner === 0, viewAs === 0).
+// the actual AI on both sides — nothing is hand-placed and the camera is
+// never flipped. Cover = Shoal Raiders at low tide with an afloat ship
+// selected (its banner line is the live describeSelection text); surge =
+// Grand Armada at tide 5 under a +2 SURGE with three heavy hulls afloat and
+// nothing selected; title = voyage selector over the seabed cross-section;
+// win = a real Harbourmaster victory (winner === 0, viewAs === 0).
+// window.__DL_SHOT_META records exactly which state was installed so the
+// capture and validation tools can verify voyage, round and tide.
 (function (root) {
   'use strict';
   var params = new URLSearchParams(root.location.search);
@@ -15,99 +18,165 @@
 
   function playAiTurn(state, rng) {
     var who = R.activePlayer(state), guard = 0, action;
-    while (state.winner === null && (action = AI.aiNextAction(state, who, rng)) && guard++ < 12) {
+    while (state.winner === null &&
+        (action = AI.aiNextAction(state, who, rng)) && guard++ < 12) {
       if (!R.playCard(state, who, action)) break;
     }
     R.endTurn(state);
   }
+
   function fleetStats(state) {
-    var tide = R.tideNow(state), ships = 0, groundedHeavy = 0, afloat = 0, names = {};
-    state.players.forEach(function (p, who) {
-      p.lanes.forEach(function (s, lane) {
-        if (!s) return;
-        ships++; names[s.cardId] = true;
-        if (!R.isAfloat(state, who, lane, tide) && s.draft >= 4) groundedHeavy++;
-        if (R.isAfloat(state, who, lane, tide)) afloat++;
+    var tide = R.tideNow(state);
+    var stats = { ships: 0, groundedHeavy: 0, afloat: 0, heavyAfloat: 0, kinds: 0 };
+    var names = {};
+    state.players.forEach(function (player, who) {
+      player.lanes.forEach(function (ship, lane) {
+        if (!ship) return;
+        stats.ships++;
+        names[ship.cardId] = true;
+        if (R.isAfloat(state, who, lane, tide)) {
+          stats.afloat++;
+          if (ship.draft >= 4) stats.heavyAfloat++;
+        } else if (ship.draft >= 4) {
+          stats.groundedHeavy++;
+        }
       });
     });
-    return { ships: ships, groundedHeavy: groundedHeavy, afloat: afloat,
-             kinds: Object.keys(names).length };
+    stats.kinds = Object.keys(names).length;
+    return stats;
   }
-  function selectableShip(state) {
-    var me = state.players[0], tide = R.tideNow(state);
-    var allFull = me.lanes.every(function (x) { return !!x; });
-    var hasTarget = me.lanes.some(function (s, l) {
-      return !s || (allFull && !R.isAfloat(state, 0, l, tide));
-    });
-    if (!hasTarget) return -1;
+
+  // First affordable ship in hand that would float if deployed now.
+  function selectableAfloatShip(state) {
+    var me = state.players[0];
     for (var i = 0; i < me.hand.length; i++) {
-      var c = root.DL.CARD_BY_ID[me.hand[i]];
-      if (c.kind === 'ship' && c.cost <= me.coins) return i;
+      var card = root.DL.CARD_BY_ID[me.hand[i]];
+      if (card.kind === 'ship' && card.cost <= me.coins &&
+          R.canDeployAfloat(state, 0, card.id) === true) {
+        return i;
+      }
     }
     return -1;
   }
+
+  function handShips(state) {
+    return state.players[0].hand.filter(function (id) {
+      return root.DL.CARD_BY_ID[id].kind === 'ship';
+    }).length;
+  }
+
   function coverWorthy(state) {
     if (state.winner !== null || R.activePlayer(state) !== 0) return false;
     if (R.roundOf(state) < 4 || R.tideNow(state) > 2) return false;
-    var st = fleetStats(state);
-    return st.ships >= 5 && st.groundedHeavy >= 1 && st.afloat >= 2 && st.kinds >= 4 &&
-      state.players[0].hand.length >= 4 && selectableShip(state) >= 0 &&
-      state.players[0].harbor < 20 && state.players[1].harbor < state.players[1].maxHarbor &&
-      state.players[0].harbor >= 8 && state.players[1].harbor >= 8;
+    var stats = fleetStats(state);
+    return stats.ships >= 5 && stats.groundedHeavy >= 1 && stats.afloat >= 2 &&
+      stats.kinds >= 4 && state.players[0].hand.length >= 4 &&
+      handShips(state) >= 2 && selectableAfloatShip(state) >= 0 &&
+      state.players[0].harbor < 20 && state.players[0].harbor >= 10 &&
+      state.players[1].harbor < state.players[1].maxHarbor &&
+      state.players[1].harbor >= 10;
   }
+
   function surgeWorthy(state) {
     if (state.winner !== null || R.activePlayer(state) !== 0) return false;
     if (R.tideNow(state) !== 5) return false;
-    var mod = (state.tideMods || []).reduce(function (a, m) {
-      return state.turn <= m.untilTurn ? a + m.delta : a; }, 0);
-    var heavyAfloat = state.players.some(function (p, who) {
-      return p.lanes.some(function (s, lane) {
-        return s && s.draft >= 4 && R.isAfloat(state, who, lane, 5);
-      });
-    });
-    var st = fleetStats(state);
-    return mod > 0 && heavyAfloat && st.ships >= 5 && st.afloat >= 4 &&
-      state.players[0].hand.length >= 3 &&
-      state.players[0].hand.filter(function (id) {
-        return root.DL.CARD_BY_ID[id].kind === 'ship'; }).length >= 2 &&
+    var mod = R.activeTideMod(state);
+    var stats = fleetStats(state);
+    return !!mod && mod.delta === 2 && stats.heavyAfloat >= 3 &&
+      stats.ships >= 5 && stats.afloat >= 4 &&
+      state.players[0].hand.length >= 3 && handShips(state) >= 2 &&
       state.players[0].harbor >= 6 && state.players[1].harbor >= 6;
   }
-  function findScene(worthy, maxSeed) {
-    for (var seed = baseSeed; seed < baseSeed + maxSeed; seed++) {
-      var state = R.newGame(seed, 'standard');
+
+  function findScene(voyageId, worthy, maxSeeds) {
+    for (var seed = baseSeed; seed < baseSeed + maxSeeds; seed++) {
+      var state = R.newGame(seed, voyageId);
       var rng = R.mulberry32(seed * 31 + 5);
       var guard = 0;
       while (state.winner === null && guard++ < 80) {
-        if (worthy(state)) return state;
+        if (worthy(state)) return { state: state, seed: seed };
         playAiTurn(state, rng);
       }
     }
     return null;
   }
+
   function findVictory() {
     for (var seed = baseSeed; seed < baseSeed + 400; seed++) {
       var state = R.newGame(seed, 'standard');
       var rng = R.mulberry32(seed * 17 + 3);
       var guard = 0;
       while (state.winner === null && guard++ < 200) playAiTurn(state, rng);
-      if (state.winner === 0) return state;
+      if (state.winner === 0 && R.roundOf(state) >= 6 &&
+          state.players[0].lanes.some(function (ship) { return !!ship; })) {
+        return { state: state, seed: seed };
+      }
     }
-    return R.newGame(baseSeed, 'standard');
+    return null;
+  }
+
+  function publishMeta(state, seed, screen) {
+    var ui = root.DL.getUi();
+    var stats = fleetStats(state);
+    var selected = ui.selected;
+    root.__DL_SHOT_META = {
+      shot: shot,
+      baseSeed: baseSeed,
+      seed: seed,
+      voyage: state.voyage,
+      round: R.roundOf(state),
+      turn: state.turn,
+      tide: R.tideNow(state),
+      modifier: R.activeTideMod(state),
+      screen: screen,
+      viewAs: 0,
+      winner: state.winner,
+      selected: selected,
+      selectedCard: selected != null ? state.players[0].hand[selected] : null,
+      selectedAfloat: selected != null
+        ? R.canDeployAfloat(state, 0, state.players[0].hand[selected]) : null,
+      harbors: state.players.map(function (p) { return p.harbor; }),
+      maxHarbors: state.players.map(function (p) { return p.maxHarbor; }),
+      hand: state.players[0].hand.slice(),
+      coins: state.players[0].coins,
+      ships: stats.ships,
+      groundedHeavy: stats.groundedHeavy,
+      afloat: stats.afloat,
+      heavyAfloat: stats.heavyAfloat,
+      message: ui.message
+    };
+  }
+
+  function install(found, screen, message, opts) {
+    if (!found) {
+      root.__DL_SHOT_META = { shot: shot, baseSeed: baseSeed,
+        error: 'scene not found' };
+      root.__DL_READY = true;
+      return;
+    }
+    root.DL.installShotState(found.state, 0, screen, message, opts);
+    publishMeta(found.state, found.seed, screen);
+    root.__DL_READY = true;
   }
 
   if (shot === 'title') {
-    root.DL.installShotState(R.newGame(baseSeed, 'standard'), 0, 'title', '');
+    install({ state: R.newGame(baseSeed, 'standard'), seed: baseSeed },
+      'title', '');
   } else if (shot === 'cover') {
-    var cover = findScene(coverWorthy, 600) || R.newGame(baseSeed, 'standard');
-    root.DL.installShotState(cover, 0, 'play',
-      root.DL.turnBannerMessage(cover, 0), { selected: selectableShip(cover) });
+    var cover = findScene('raiders', coverWorthy, 2000);
+    install(cover, 'play',
+      cover ? root.DL.turnBannerMessage(cover.state, 0) : '',
+      { selected: cover ? selectableAfloatShip(cover.state) : null });
   } else if (shot === 'surge') {
-    var surge = findScene(surgeWorthy, 900) || findScene(coverWorthy, 600) ||
-      R.newGame(baseSeed, 'standard');
-    root.DL.installShotState(surge, 0, 'play',
-      root.DL.turnBannerMessage(surge, 0), { selected: selectableShip(surge) });
+    var surge = findScene('armada', surgeWorthy, 3000);
+    install(surge, 'play',
+      surge ? root.DL.turnBannerMessage(surge.state, 0) : '',
+      { selected: null });
   } else if (shot === 'win') {
-    root.DL.installShotState(findVictory(), 0, 'end', '');
+    install(findVictory(), 'end', '');
+  } else {
+    root.__DL_SHOT_META = { shot: shot, baseSeed: baseSeed,
+      error: 'unknown shot' };
+    root.__DL_READY = true;
   }
-  root.__DL_READY = true;
 })(window);

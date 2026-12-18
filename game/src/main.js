@@ -14,18 +14,24 @@
   var state = null;
   var ui = {
     screen: 'title', selected: null, hover: null, busy: false,
-    message: '', targetLanes: null, repairLanes: null, voyage: 'standard', hideHand: false,
+    message: '', targetLanes: null, repairLanes: null, previewLanes: null,
+    stormPreview: false, voyage: 'standard', hideHand: false,
     buttons: {}, handRects: [], anim: {}, floaters: [], muted: false
   };
   var timers = [];
+  // While end-of-turn attacks animate, the table renders this pre-turn clone
+  // and each hit lands on it in sequence; the real state (next tide, next
+  // hand) is revealed only when the animation finishes.
+  var displayState = null;
 
   function later(ms, fn) { timers.push(setTimeout(fn, ms)); }
   function clearTimers() { timers.forEach(clearTimeout); timers = []; }
 
   function turnBannerMessage(st, view) {
     var tide = R.tideNow(st), fc = R.tideForecast(st);
-    var mod = (st.tideMods || []).reduce(function (a, m) {
-      return st.turn <= m.untilTurn ? a + m.delta : a; }, 0);
+    var activeMod = R.activeTideMod(st);
+    var mod = activeMod ? activeMod.delta : 0;
+    var modTurns = activeMod ? activeMod.turnsLeft : 0;
     for (var lane = 0; lane < 3; lane++) {
       var ship = st.players[view].lanes[lane];
       if (ship && ship.draft >= 4 && !R.isAfloat(st, view, lane, tide) &&
@@ -34,8 +40,8 @@
           fc.join(' → ') + ': plan the refloat.';
       }
     }
-    if (mod > 0) return 'SURGE +' + mod + ' — tide ' + tide + ' lifts both fleets.';
-    if (mod < 0) return 'EBB ' + mod + ' — tide ' + tide + ' grounds heavy ships.';
+    if (mod > 0) return 'SURGE +' + mod + ' (' + modTurns + 't) — tide ' + tide + ' lifts both fleets.';
+    if (mod < 0) return 'EBB ' + mod + ' (' + modTurns + 't) — tide ' + tide + ' grounds heavy ships.';
     return 'Round ' + R.roundOf(st) + ' — tide ' + tide + ', forecast ' + fc.join(' → ') +
       '. Ships with draft ≤ ' + tide + ' attack tonight.';
   }
@@ -43,6 +49,7 @@
 
   function newMatch(seed) {
     clearTimers();
+    displayState = null;
     state = R.newGame(seed, ui.voyage);
     ui.screen = 'play';
     ui.selected = null; ui.busy = false; ui.anim = {}; ui.floaters = [];
@@ -52,6 +59,7 @@
 
   function refreshTargets() {
     ui.targetLanes = null; ui.repairLanes = null;
+    ui.previewLanes = null; ui.stormPreview = false;
     if (ui.selected == null || !state) return;
     var card = CARD_BY_ID[state.players[viewAs].hand[ui.selected]];
     if (!card) return;
@@ -61,33 +69,89 @@
       ui.targetLanes = [0, 1, 2].filter(function (l) {
         return !me.lanes[l] || (allFull && !R.isAfloat(state, viewAs, l));
       });
+      // tactical preview: would this hull float in each legal dock?
+      ui.previewLanes = [0, 1, 2].map(function (l) {
+        return ui.targetLanes.indexOf(l) >= 0
+          ? R.canDeployAfloat(state, viewAs, card.id, l) : null;
+      });
     } else if (card.spell === 'repair') {
       ui.repairLanes = [0, 1, 2].filter(function (l) { return !!state.players[viewAs].lanes[l]; });
+    } else if (card.spell === 'storm') {
+      ui.stormPreview = true;
     }
   }
 
   function describeSelection() {
     var card = CARD_BY_ID[state.players[viewAs].hand[ui.selected]];
+    if (!card) return ui.message;
     var tide = R.tideNow(state);
     if (card.kind === 'ship') {
-      ui.message = card.draft <= tide
-        ? card.name + ' is afloat at tide ' + tide + ' — click a dock to deploy.'
-        : card.name + ' needs tide ' + card.draft + ' (now ' + tide + ') — it would sit GROUNDED. Click a dock anyway, or Esc.';
+      var dockNames = ['A', 'B', 'C'];
+      var floatLanes = [0, 1, 2].filter(function (l) {
+        return ui.previewLanes && ui.previewLanes[l] === true;
+      });
+      var groundLanes = [0, 1, 2].filter(function (l) {
+        return ui.previewLanes && ui.previewLanes[l] === false;
+      });
+      if (!floatLanes.length && !groundLanes.length) {
+        ui.message = card.name + ': no dock can take it — refit needs every dock full with a grounded ship.';
+      } else if (floatLanes.length && groundLanes.length) {
+        ui.message = card.name + ' FLOATS in dock ' +
+          floatLanes.map(function (l) { return dockNames[l]; }).join('/') +
+          ' beside a Lantern Cutter, GROUNDS elsewhere at tide ' + tide +
+          ' — click a dock.';
+      } else if (floatLanes.length) {
+        ui.message = card.name + ' floats at tide ' + tide +
+          (card.draft > tide ? ' beside a Lantern Cutter' : '') +
+          ' — click a dock to deploy.';
+      } else {
+        ui.message = card.name + ' needs tide ' + card.draft + ' (now ' + tide +
+          ') — it would sit GROUNDED in every dock. Click a dock anyway, or Esc.';
+      }
     } else if (card.spell === 'repair') {
-      ui.message = 'Repair: click one of your ships, or your Harbor in the left rail (+3).';
+      ui.message = 'Repair: A/S/D or click a ship (+3 hull), R / Enter or click your Harbor (+3).';
+    } else if (card.spell === 'storm') {
+      ui.message = 'Storm: outlined draft 4+ ships take 2 — click the card again or Space to cast.';
     } else {
-      ui.message = card.name + ': click the card again to cast.';
+      ui.message = card.name + ': click the card again or Space to cast.';
     }
+    return ui.message;
   }
+  root.DL.describeSelection = describeSelection;
 
   function floater(x, y, str, color, size) {
     ui.floaters.push({ x: x, y: y, str: str, color: color, size: size || 40, k: 0, born: performance.now() });
   }
   function dockCenter(who, lane) {
-    return { x: REN.LANE_X[lane], y: (who === viewAs ? REN.PLAYER_Y : REN.ENEMY_Y) + 60 };
+    return { x: REN.LANE_X[lane], y: (who === viewAs ? REN.PLAYER_Y : REN.ENEMY_Y) + 66 };
   }
 
-  function animateEvents(events, done) {
+  function cloneState(st) {
+    return JSON.parse(JSON.stringify(st));
+  }
+
+  // Land one already-decided event on the pre-turn display clone, so hull
+  // and Harbor numbers change when the hit lands, not before it.
+  function applyEventToDisplay(display, ev) {
+    if (!display) return;
+    if (ev.type === 'attackShip') {
+      var target = display.players[1 - ev.who].lanes[ev.lane];
+      if (target) {
+        target.hull -= ev.amount;
+        if (ev.sunk) display.players[1 - ev.who].lanes[ev.lane] = null;
+      }
+    } else if (ev.type === 'attackHarbor' || ev.type === 'wake') {
+      display.players[1 - ev.who].harbor -= ev.amount;
+    } else if (ev.type === 'refloat') {
+      // the turn has changed under the animation: show the risen tide
+      display.turn = state.turn;
+      display.tideMods = cloneState(state.tideMods || []);
+      var ship = display.players[ev.who].lanes[ev.lane];
+      if (ship) { ship.refloatBonus = true; ship.wasAfloat = true; }
+    }
+  }
+
+  function animateEvents(events, done, display) {
     var delay = 0;
     events.forEach(function (ev) {
       later(delay, function () {
@@ -97,16 +161,19 @@
           SFX.attack();
           ui.anim[ev.who + ':' + ev.lane] = { kind: 'lunge', k: 0, born: performance.now() };
           c = dockCenter(1 - ev.who, ev.lane);
-          if (ev.type === 'attackHarbor') {
-            SFX.harborHit();
-            floater(ev.who === viewAs ? 110 : 110, ev.who === viewAs ? 150 : 486,
-              '-' + ev.amount + ' ♥', '#ff8a80', 44);
-          } else {
-            ui.anim[(1 - ev.who) + ':' + ev.lane] = { kind: ev.sunk ? 'sink' : 'shake',
-              ship: ev.sunkShip || null, k: 0, born: performance.now() };
-            floater(c.x, c.y, '-' + ev.amount, '#ff8a80', 42);
-            if (ev.sunk) { SFX.sink(); floater(c.x, c.y - 52, 'SUNK!', '#ffd54f', 34); }
-          }
+          later(220, function () {
+            applyEventToDisplay(display, ev);
+            if (ev.type === 'attackHarbor') {
+              SFX.harborHit();
+              floater(110, ev.who === viewAs ? 140 : 476,
+                '-' + ev.amount + ' ♥', '#ff8a80', 44);
+            } else {
+              ui.anim[(1 - ev.who) + ':' + ev.lane] = { kind: ev.sunk ? 'sink' : 'shake',
+                ship: ev.sunkShip || null, k: 0, born: performance.now() };
+              floater(c.x, c.y, '-' + ev.amount, '#ff8a80', 42);
+              if (ev.sunk) { SFX.sink(); floater(c.x, c.y - 52, 'SUNK!', '#ffd54f', 34); }
+            }
+          });
         } else if (ev.type === 'grounded') {
           SFX.grounded();
           c = dockCenter(ev.who, ev.lane);
@@ -123,22 +190,29 @@
           }
         } else if (ev.type === 'repairShip' || ev.type === 'repairHarbor') {
           SFX.coin();
-          c = ev.type === 'repairShip' ? dockCenter(ev.who, ev.lane) : { x: 110, y: ev.who === viewAs ? 486 : 150 };
+          c = ev.type === 'repairShip' ? dockCenter(ev.who, ev.lane) : { x: 110, y: ev.who === viewAs ? 476 : 140 };
           floater(c.x, c.y, '+3', '#7fe3b0', 38);
         } else if (ev.type === 'wake') {
-          floater(110, ev.who === viewAs ? 150 : 486, 'WAKE -2 ♥', '#ffd54f', 34);
+          applyEventToDisplay(display, ev);
+          floater(110, ev.who === viewAs ? 140 : 476, 'WAKE -2 ♥', '#ffd54f', 34);
         } else if (ev.type === 'refloat' || ev.type === 'scout' || ev.type === 'bulwark' || ev.type === 'refit') {
+          applyEventToDisplay(display, ev);
           c = dockCenter(ev.who, ev.lane);
-          floater(c.x, c.y - 46, ev.type.toUpperCase() + (ev.type === 'bulwark' ? ' +2 ♥' : ''),
+          floater(c.x, c.y - 46, ev.type.toUpperCase() +
+            (ev.type === 'bulwark' ? ' +2 ♥' : ev.type === 'refloat' ? ' +2⚔' : ''),
             '#ffd54f', 28);
           SFX.coin();
         } else if (ev.type === 'fatigue') {
-          floater(110, ev.who === viewAs ? 486 : 150, 'No cards! -' + ev.amount + ' ♥', '#ff8a80', 30);
+          floater(110, ev.who === viewAs ? 476 : 140, 'No cards! -' + ev.amount + ' ♥', '#ff8a80', 30);
         }
       });
       delay += ev.type === 'deploy' ? 260 : 420;
     });
-    later(delay + 350, function () { ui.anim = {}; if (done) done(); });
+    later(delay + 350, function () {
+      ui.anim = {};
+      displayState = null;
+      if (done) done();
+    });
   }
 
   function afterAction() {
@@ -153,7 +227,11 @@
 
   function humanPlay(play) {
     var events = R.playCard(state, viewAs, play);
-    if (!events) { SFX.error(); return; }
+    if (!events) {
+      SFX.error();
+      ui.message = 'That play does nothing — pick another target, or Esc.';
+      return;
+    }
     ui.busy = true;
     animateEvents(events, function () {
       ui.busy = false;
@@ -169,12 +247,14 @@
     ui.selected = null; refreshTargets();
     ui.busy = true;
     ui.message = 'Your afloat ships attack…';
+    var preTurn = cloneState(state);
     var events = R.endTurn(state);
+    displayState = preTurn;
     animateEvents(events, function () {
       if (afterAction()) return;
       ui.message = 'Enemy turn — tide ' + R.tideNow(state) + '.';
       later(450, aiTurn);
-    });
+    }, preTurn);
   }
 
   function aiTurn() {
@@ -185,13 +265,15 @@
       var action = AI.aiNextAction(state, 1 - viewAs, rng);
       if (!action) {
         ui.message = 'Enemy ships attack…';
+        var preTurn = cloneState(state);
         var events = R.endTurn(state);
+        displayState = preTurn;
         animateEvents(events, function () {
           ui.busy = false;
           if (afterAction()) return;
           ui.message = turnBannerMessage(state, viewAs);
           SFX.coin();
-        });
+        }, preTurn);
         return;
       }
       var cardId = state.players[1 - viewAs].hand[action.handIndex];
@@ -298,10 +380,24 @@
     if (ui.screen !== 'play' || ui.busy) return;
     var me = state.players[viewAs];
     if (key === 'escape') { ui.selected = null; refreshTargets(); return; }
+    if (key === 'r' && ui.selected != null) {
+      var repairCard = CARD_BY_ID[me.hand[ui.selected]];
+      if (repairCard && repairCard.spell === 'repair') {
+        humanPlay({ handIndex: ui.selected, target: 'harbor' });
+        return;
+      }
+    }
     if (key === ' ' || key === 'enter') {
       if (ui.selected != null) {
         var c = CARD_BY_ID[me.hand[ui.selected]];
-        if (c.kind === 'spell' && c.spell !== 'repair') { humanPlay({ handIndex: ui.selected }); return; }
+        if (c.kind === 'spell' && c.spell === 'repair') {
+          // Enter repairs the Harbor; Space never ends the turn by accident
+          // while a Repair target is still being chosen.
+          if (key === 'enter') humanPlay({ handIndex: ui.selected, target: 'harbor' });
+          else ui.message = 'Repair: R / Enter for Harbor, A/S/D for a ship, Esc to cancel.';
+          return;
+        }
+        if (c.kind === 'spell') { humanPlay({ handIndex: ui.selected }); return; }
       }
       humanEndTurn(); return;
     }
@@ -332,19 +428,21 @@
       f.k = (now - f.born) / 1100;
       return f.k < 1;
     });
+    var shown = displayState || state;
     if (ui.screen === 'title') REN.drawTitle(ctx, ui, t);
     else if (ui.screen === 'help') {
-      if (state && ui.helpReturn !== 'title') REN.drawTable(ctx, state, viewAs, ui, t);
+      if (shown && ui.helpReturn !== 'title') REN.drawTable(ctx, shown, viewAs, ui, t);
       else REN.drawTitle(ctx, ui, t);
       REN.drawHelp(ctx, ui);
     } else if (ui.screen === 'end' && state) REN.drawEnd(ctx, state, viewAs, ui, t);
-    else if (state) REN.drawTable(ctx, state, viewAs, ui, t);
+    else if (shown) REN.drawTable(ctx, shown, viewAs, ui, t);
     requestAnimationFrame(frame);
   }
 
   // Screenshot / debug hook (debug.js): install a frozen real game state.
   root.DL.installShotState = function (shotState, shotViewAs, screen, message, opts) {
     clearTimers();
+    displayState = null;
     state = shotState;
     viewAs = shotViewAs;
     ui.screen = screen;
@@ -353,6 +451,7 @@
     ui.voyage = shotState.voyage || ui.voyage;
     ui.message = message || '';
     refreshTargets();
+    if (ui.selected != null) describeSelection();
   };
   root.DL.getUi = function () { return ui; };
 
